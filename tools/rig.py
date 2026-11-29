@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from scipy import ndimage
+from rig_fields import binding_map, build_field, checks, cropped_mask
+from hair_sheet import shared_wind
 
 ROOT = Path(__file__).resolve().parents[1]
 RESAMPLE = Image.Resampling.LANCZOS
@@ -91,6 +93,53 @@ def local_image(project, relative):
     return path
 
 
+def paint_patches(project, spec, source, owners, numbers, backing=None):
+    """Build missing material in neutral coordinates before cropping or animation."""
+    size=source.size
+    if "underpaint" in spec:
+        with Image.open(local_image(project,spec["underpaint"])) as image:
+            if image.size!=size:
+                raise ValueError("underpaint must match inputs/character.png")
+            backing=image.convert("RGBA")
+    elif backing is None:
+        backing=Image.new("RGBA",size)
+    for patch in spec.get("patches",[]):
+        src,dst=patch.get("from"),patch.get("to")
+        if not all(isinstance(ps,list) and len(ps)==3 and all(valid_uv(p) for p in ps) for ps in (src,dst)):
+            raise ValueError("Patch from/to require three corresponding normalized points")
+        src=np.array(src)*size
+        dst=np.array(dst)*size
+        if any(abs(np.linalg.det((a[1:]-a[0])))<1 for a in (src,dst)):
+            raise ValueError("Patch triples must form triangles of at least half an artwork pixel in area")
+        # Pillow samples output back into input. Solve that affine map in artwork pixels.
+        affine=np.linalg.solve(np.column_stack((dst,np.ones(3))),src).T
+        mask=polygon_mask(size,patch["clip"])
+        covered=patch.get("coveredBy")
+        if covered is not None:
+            if not isinstance(covered,list) or not covered or any(n not in numbers for n in covered):
+                raise ValueError("Patch coveredBy must list visible source layer ids")
+            mask*=np.isin(owners,[numbers[n] for n in covered])
+        matte=Image.fromarray(np.uint8(mask*255+.5))
+        rect=matte.getbbox()
+        if rect is None:
+            raise ValueError("A patch clip contains no pixels under the specified occluders")
+        x,y,r,b=rect
+        affine[:,2]+=affine[:,:2]@[x,y]
+        donor=source
+        if "fromLayer" in patch:
+            selected=patch["fromLayer"]
+            if selected!="base" and selected not in numbers:
+                raise ValueError("Patch fromLayer must name a visible source layer or base")
+            alpha=np.asarray(source.getchannel("A"))*(owners==numbers.get(selected,0))
+            donor=source.copy()
+            donor.putalpha(Image.fromarray(alpha))
+        tile=donor.transform((r-x,b-y),Image.Transform.AFFINE,affine.ravel(),Image.Resampling.BICUBIC)
+        alpha=np.asarray(tile.getchannel("A"),dtype="f4")*np.asarray(matte.crop(rect))/255
+        tile.putalpha(Image.fromarray(np.uint8(alpha+.5)))
+        backing.alpha_composite(tile,(x,y))
+    return backing
+
+
 def prepare(project):
     rig = read_json(project/"rig.json")
     if any(not valid_uv(rig["anchors"].get(n)) for n in ("face","waist","feet","detail","body")):
@@ -98,12 +147,39 @@ def prepare(project):
     with Image.open(project/"inputs/character.png") as image:
         source=np.array(image.convert("RGBA"))
     h,w=source.shape[:2]
+    framing=rig.get("framing",{})
+    bounds=framing.get("figureBounds") or [0,0,1,1]
+    if (len(bounds)!=4 or not valid_uv(bounds[:2]) or not valid_uv(bounds[2:])
+            or bounds[0]>=bounds[2] or bounds[1]>=bounds[3]):
+        raise ValueError("figureBounds should be [left,top,right,bottom] in normalized artwork coordinates.")
+    figure_height=(bounds[3]-bounds[1])*h
     out=project/"generated"
     out.mkdir(exist_ok=True)
     claimed=np.zeros((h,w),bool)
     fills=np.zeros((h,w),bool)
+    repair=np.zeros((h,w),bool)
     entries=[]
     ids=set()
+    selections={}
+    for layer in rig["layers"]:
+        name=layer["id"]
+        if "mask" in layer:
+            with Image.open(local_image(project,layer["mask"])) as image:
+                if image.size!=(w,h): raise ValueError(f"Mask must match inputs/character.png: {name}")
+                selected=np.asarray(image.convert("L"))>=128
+        elif "points" in layer:
+            selected=polygon_mask((w,h),layer["points"])>=.5
+        elif layer.get("motion",{}).get("type")=="wind":
+            selected=cropped_mask(layer,(w,h))
+        else:
+            raise ValueError(f"{name}: supply an outline (points) or a grayscale mask")
+        selections[name]=selected
+    shared=shared_wind(rig["layers"],selections,source,rig["anchors"],framing,figure_height)
+    art=Image.fromarray(source)
+    numbers={l["id"]:i for i,l in enumerate(rig["layers"],1)}
+    owners=np.zeros((h,w),dtype=np.int16)
+    for name,number in numbers.items():
+        owners[selections[name] & (source[:,:,3]>0)]=number
     for layer in reversed(rig["layers"]):
         name=layer["id"]
         if not re.fullmatch(r"[a-z][a-z0-9-]*",name) or name in ids or name=="base":
@@ -112,8 +188,11 @@ def prepare(project):
         if not valid_uv(layer["pivot"]):
             raise ValueError(f"Invalid pivot on {name}")
         motion = layer.get("motion", {})
-        if motion.get("type","sway") not in ("sway","wave","spring","blink","pendulum","fixed","soft"):
+        kind=motion.get("type","sway")
+        if kind not in ("sway","wave","spring","blink","pendulum","fixed","soft","wind","recoil","seatedKick"):
             raise ValueError(f"Unknown motion on {name}")
+        if kind=="seatedKick" and (motion.get("joint") not in ("thigh","shin") or motion.get("side") not in ("near","far")):
+            raise ValueError(f"{name}: seatedKick requires joint thigh/shin and side near/far")
         if motion.get("type") == "soft":
             radius = motion.get("radius", [.27, .34])
             if not valid_uv(radius) or min(radius) <= 0 or not all(valid_uv(c) for c in motion.get("centres", [])):
@@ -123,25 +202,35 @@ def prepare(project):
                 or not isinstance(key[1], (float, int)) or not 0 <= key[1] <= 1 for key in gains)
                 or any(a[0] >= b[0] for a, b in zip(gains, gains[1:]))):
             raise ValueError(f"Gain keys must be ordered [frame, 0..1] pairs: {name}")
-        if "mask" in layer:
-            with Image.open(local_image(project,layer["mask"])) as image:
-                if image.size!=(w,h): raise ValueError(f"Mask must match inputs/character.png: {name}")
-                selected=np.asarray(image.convert("L"))>=128
-        else:
-            selected=polygon_mask((w,h),layer["points"])>=.5
-        owned=selected & ~claimed & (source[:,:,3]>0)
+        owned=selections[name] & ~claimed & (source[:,:,3]>0)
         if not owned.any(): raise ValueError(f"Layer selects no visible pixels: {name}")
         claimed|=owned
         for polygon in layer.get("fill",[]):
             fills|=(polygon_mask((w,h),polygon)>=.5) & owned
-        yy,xx=np.nonzero(owned)
-        x,y=int(xx.min()),int(yy.min())
-        crop=source[y:yy.max()+1,x:xx.max()+1].copy()
-        crop[:,:,3]*=owned[y:yy.max()+1,x:xx.max()+1]
+        material=source
+        painted=owned
+        if "underpaint" in layer or layer.get("patches"):
+            backing=paint_patches(project,layer,art,owners,numbers)
+            original=source.copy()
+            original[:,:,3]*=owned
+            backing.alpha_composite(Image.fromarray(original))
+            material=np.array(backing)
+            painted=material[:,:,3]>0
+        extra={}
+        if kind in ("wind","recoil"):
+            rect,crop,field=build_field(layer,material,painted,figure_height,out,shared.get(name))
+            extra["field"]=field
+            repair|=owned
+        else:
+            yy,xx=np.nonzero(painted)
+            x,y=int(xx.min()),int(yy.min())
+            crop=material[y:yy.max()+1,x:xx.max()+1].copy()
+            crop[:,:,3]*=painted[y:yy.max()+1,x:xx.max()+1]
+            rect=[x,y,crop.shape[1],crop.shape[0]]
         Image.fromarray(crop).save(out/f"{name}.png")
-        entries.append({"id":name,"src":f"{name}.png","box":[x,y,crop.shape[1],crop.shape[0]],
+        entries.append({"id":name,"src":f"{name}.png","box":rect,"role":layer.get("role"),
                         "pivot":layer["pivot"],"parent":layer.get("parent"),"behind":bool(layer.get("behind",False)),
-                        "motion":layer.get("motion",{})})
+                        "motion":motion,**extra})
     parents={entry["id"]:entry["parent"] for entry in entries}
     for name in parents:
         chain=set()
@@ -153,18 +242,22 @@ def prepare(project):
             cursor=parents[cursor]
     base=source.copy()
     base[:,:,3][claimed]=0
-    if "underpaint" in rig:
-        with Image.open(local_image(project,rig["underpaint"])) as under:
-            if under.size!=(w,h): raise ValueError("underpaint must match the normalized input.")
-            base=np.array(Image.alpha_composite(under.convert("RGBA"),Image.fromarray(base)))
-    elif fills.any():
+    underlay=np.zeros_like(base)
+    if "underpaint" not in rig and (fills.any() or repair.any()):
         solid=base[:,:,3]>180
         if solid.any():
             distance,nearest=ndimage.distance_transform_edt(~solid,return_indices=True)
             use=fills & (distance<max(w,h)*.035)
-            base[use]=source[nearest[0][use],nearest[1][use]]
+            if repair.any():
+                silhouette=ndimage.distance_transform_edt(source[:,:,3]>120)
+                # Behind an internal seam, extend the adjacent uncovered material.
+                # At an outer contour the appropriate backing is transparency.
+                use|=repair & (distance<.055*figure_height) & (distance<silhouette)
+            underlay[use]=source[nearest[0][use],nearest[1][use]]
+    paint_patches(project,rig,art,owners,numbers,Image.fromarray(underlay)).save(out/"underlay.png")
     Image.fromarray(base).save(out/"base.png")
-    write_json(out/"atlas.json",{"size":[w,h],"anchors":rig["anchors"],"layers":list(reversed(entries))})
+    write_json(out/"atlas.json",{"size":[w,h],"anchors":rig["anchors"],"framing":framing,
+                                "underlay":"underlay.png","layers":list(reversed(entries))})
 
 
 def guide(project):
@@ -189,9 +282,17 @@ if __name__=="__main__":
     start.add_argument("--character",required=True,type=Path)
     start.add_argument("--midground",required=True,type=Path)
     start.add_argument("--matte",type=Path)
-    for cmd in ("prepare","guide"):
+    for cmd in ("prepare","guide","check"):
         cmds.add_parser(cmd).add_argument("project",type=Path)
     args=p.parse_args()
     if args.command=="init": init(args.project,args.character,args.midground,args.matte)
     elif args.command=="prepare": prepare(args.project)
-    else: guide(args.project)
+    elif args.command=="guide": guide(args.project)
+    else:
+        prepare(args.project)
+        rig=read_json(args.project/"rig.json")
+        atlas=read_json(args.project/"generated/atlas.json")
+        issues=checks(args.project,rig,atlas,read_json(args.project/"project.json"))
+        binding_map(args.project,rig,atlas)
+        if issues: p.exit(1,"\n".join(issues)+"\n")
+        print("Character framing, detail insert and enabled wind/recoil bindings checked.")

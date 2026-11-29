@@ -1,72 +1,51 @@
 # Agent 制作流程
 
-以下操作由收到制作任务的 Agent 在仓库根目录执行。用户提供角色立绘、中景和想展示的文字。首次制作时准备环境与参考资源。如果只是修改已有作品，先读取作品配置，直接从受影响的阶段继续。
+从仓库根目录执行。用户只需提供人物全身图和中景图。首次运行可并行准备参考资源和角色拆层，两个阶段都结束后再渲染。
 
-## 1. 准备本地工具
+## 环境与素材
 
-检查 Python 3.11–3.13、Node.js ≥ 22.12、npm、FFmpeg、ffprobe 和本机 Chrome、Chromium 或 Edge。FFmpeg 需要支持 `libx264` 和 AAC。自定义浏览器路径可通过 `CHROME_PATH` 指定。
-
-先复用项目的虚拟环境。新环境用 `python -m venv .venv` 创建，PowerShell 用 `.\.venv\Scripts\Activate.ps1` 激活，Bash 用 `source .venv/bin/activate`。在同一环境中安装所需依赖。
+使用 Python 3.11–3.13、Node.js ≥ 22.12、npm、含 H.264/AAC 的 FFmpeg、ffprobe 及本地 Chrome、Edge 或 Chromium。自定义浏览器可设置 `CHROME_PATH`。用 `python -m venv .venv` 建立环境，PowerShell 运行 `.\.venv\Scripts\Activate.ps1`，Bash 运行 `source .venv/bin/activate`。也可以直接使用虚拟环境中 Python 的绝对路径。
 
 ```sh
 python -m pip install -r requirements.txt
 python -m pip install yt-dlp
 npm ci
+python tools/init_resources.py
 ```
 
-## 2. 首次初始化参考素材
+最后一条由 Agent 执行。它下载缺失的四条公开 B 站原片，调用 `tools/resources.py` 初始化本地素材，之后可复用。若东爱璃原片的默认音轨下载失败，自动重试同一原片的备用 AAC，并继续做音轨指纹校验。完整资源构建成功才切换 `.local/active.txt`。网络超时可重跑，缓存过期可使用 `--refresh`。当前环境若限制网络或无头 Chrome，由 Agent 申请对应权限，按返回结果继续。
 
-读取 `.local/active.txt` 指向的资源目录。若目录中已有 `music.m4a`、`camera.json`、`background-rows.png`、`background-grain.png` 和完整的 `ending/000.png` 至 `ending/168.png`，直接进入作品制作。否则在 `.local/sources/` 检查下表中的源片，并由 Agent 下载缺少的项。
+| 源片 | 用途 |
+| --- | --- |
+| [白神遥](https://www.bilibili.com/video/BV1WFWv6YEJt/) | 主声轨、底纹与本地片尾 |
+| [东爱璃](https://www.bilibili.com/video/BV1UVWi6kE5v/) 与 [早稻叽](https://www.bilibili.com/video/BV1iLsr66EVv/) | 固定配乐的同步音轨 |
+| [流浪剑士 · Lulu](https://www.bilibili.com/video/BV1jLsE6GEty/) | 运镜参考。制作时使用已校准的 V07 相机数据 |
 
-| 参数 | 来源 | 用途 |
-| --- | --- | --- |
-| `--haruka` | [白神遥 · BV1WFWv6YEJt](https://www.bilibili.com/video/BV1WFWv6YEJt/) | 主音轨、背景纹理与参考片尾，需要完整音视频 |
-| `--lovely` | [BV1UVWi6kE5v](https://www.bilibili.com/video/BV1UVWi6kE5v/) | 与主音轨同步的第一条配乐参考 |
-| `--wase` | [BV1iLsr66EVv](https://www.bilibili.com/video/BV1iLsr66EVv/) | 第二条配乐参考 |
-| `--lulu` | [流浪剑士 · Lulu · BV1jLsE6GEty](https://www.bilibili.com/video/BV1jLsE6GEty/) | 参考视频轨，用于拟合运镜与两次快扫 |
+如已有完整本地源，`python tools/resources.py --haruka PATH --lovely PATH --wase PATH --lulu PATH` 可直接导入。源码只发布构图、运动、效果与工具，源片和重建数据保存在本地。
 
-首次下载可在 PowerShell 或 Bash 执行以下单行命令。续做时只传缺失的 URL。yt-dlp 使用 BV 号命名文件，调用 FFmpeg 合并音视频并输出最终路径。保留原始开头、帧序和音轨。
-
-```sh
-python -m yt_dlp --ignore-config --no-playlist -t mkv -P .local/sources -o '%(id)s.%(ext)s' --print after_move:filepath 'https://www.bilibili.com/video/BV1WFWv6YEJt/' 'https://www.bilibili.com/video/BV1UVWi6kE5v/' 'https://www.bilibili.com/video/BV1iLsr66EVv/' 'https://www.bilibili.com/video/BV1jLsE6GEty/'
-```
-
-将下载结果交给资源构建脚本。已有匹配的本地源片时，可直接传入它们的实际路径。
-
-```sh
-python tools/resources.py --haruka .local/sources/BV1WFWv6YEJt.mkv --lovely .local/sources/BV1UVWi6kE5v.mkv --wase .local/sources/BV1iLsr66EVv.mkv --lulu .local/sources/BV1jLsE6GEty.mkv
-```
-
-构建脚本校验前三条音轨的指纹，重建固定 BGM，从 Lulu 原片提取镜头曲线，并生成背景底纹和片尾。所有产物完成后才更新 `.local/active.txt`。如果指纹校验失败，核对报错的 BV 号与文件开头，重新获取对应源片后再构建。若访问需要用户登录或授予网络权限，向用户说明需要协助的具体一步，得到访问权限后由 Agent 继续。
-
-## 3. 建立作品和绑定
-
-以下命令中的 `work/my-cut` 替换为实际作品目录，两个输入路径取自用户提供的文件。首次创建后，迭代沿用该目录中的配置。
+## 为新图定位和绑定
 
 ```sh
 python tools/rig.py init work/my-cut --character "/path/to/character.png" --midground "/path/to/midground.png"
 ```
 
-1. 查看 `inputs/character.png` 和 `generated/guide.jpg`。复杂背景需要先从同一张立绘提取灰度人物遮罩，再在初始化命令中加 `--matte 遮罩路径`。遮罩与输入原图尺寸一致。
-2. 在 `rig.json` 标出脸、服装或腰身、脚部、标志性细节和全身构图中心。标志性细节可以选手、道具或服饰装饰，按这张立绘最值得展示的部位决定。
-3. 沿线稿拆出会在相应特写中运动的发片、衣摆、关节和道具。为较大的遮挡留出补底。给发片错开相位，让波动从根部传向发尾。给关节设置转轴和父子关系，让回弹与入镜衔接。检查接缝、重影和露底，再确定最终幅度。
-4. 在 `project.json` 填写角色名、称号和台词，配置中景的显现时机。按用户偏好选择天蓝分层拖影、行错位故障或闪白，并指定生效时段。具体字段和帧表见[配置说明](format.md)。
+1. 读取规范化的 `inputs/character.png` 和 `generated/guide.jpg`。在这张裁切后的图上定位，不使用输入文件含空白边距时的坐标。已有作品继续编辑原目录。复杂背景可从原图分割灰度人物蒙版，在初次导入时加 `--matte`。
+2. 按[镜头标记](camera.md)填写人物本体的高度、双眼、服饰、鞋和代表性细节的位置。有腰带或腰缝时，在图上标出这条腰线的两端，再标出领口中心到骨盆中心的躯干轴。镜头取二者交点，斜腰带上的装饰扣可以偏离这个位置。道具和飘带可以越过人物框。需要独立展示的物件须有可单独绘制的图层。检查从鞋扫向道具、再扫向表情的两个落点。
+3. 按[绑定说明](rigging.md)拆层。查看纹理走向，用各发束真实中心线从发根标到自由端，保留前后遮挡。标出胸口衣身的两个受力区与支撑边界，使皮肤、衣料、饰边连续变形。对头发和衣身，分别检查发梢的延迟和表情特写刹车后的衰减。确实不适用的材质在 rig 中写明。对露出的遮挡区使用补底，膝部、衣摆及道具则按当前角色姿势绑定。
+4. 坐姿有自由下垂的双腿时，用 `seatedKick` 分别绑定髋与膝。特写前两腿开始反相摆动，小腿达到约 40° 总行程，落版渐收至约 20°。对照 F105 与 F147 相反的两次摆动极值，补齐露出的裙、原被覆盖的后腿及膝部过渡。鞋子踏地时保留支撑。挑一个可见的道具装饰响应入镜，例如羽翼同步扇动。补全层可放在身体后方，独立插镜需检查道具轮廓有无夹带手指和衣料。
+5. 填写名称、短显示名、称号和两条台词。启用默认文字、分带故障、闪白、四层拖影、风摆和回弹。中景先使用默认适配，从落版预览判断实际可见范围。需要修正时优先确认素材边界，再按清楚的遮挡或构图原因调整尺度和中心。[画面设置](format.md) · [特效说明](visual-effects.md)
 
-## 4. 预览、渲染与交付
-
-改过拆层或绑定后重建图层。改文案或特效时，刷新预览即可。用静帧核对各镜头焦点，用连续播放核对动作衔接和节拍。
-
-```sh
-python tools/rig.py prepare work/my-cut
-npm run still -- work/my-cut --frame 167
-npm run preview -- work/my-cut
-```
-
-帧 120、167、250 和 320 可分别检查脚部、代表性细节、表情与插镜。帧 391 和 492 可看全身拉远与落版，帧 620 和 790 可看两段片尾。预览命令会输出本机地址。完成检查后结束预览服务，执行全尺寸渲染。
+## 检查和交付
 
 ```sh
+python tools/rig.py check work/my-cut
+npm run review -- work/my-cut --scale 0.5
+npm run study -- work/my-cut --scale 0.5
 npm run render -- work/my-cut
-ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate,nb_frames,duration -of compact work/my-cut/build/showcase.mp4
 ```
 
-核对 1080 × 1920、60 fps、892 个视频帧与 AAC 音轨，将成片实际路径交给用户。快速试渲染可加 `--scale 0.5`，如需指定交付位置可加 `--output`。
+`check` 重新准备图层并检查绑定。`review` 生成 `build/review.png`，从片头、腿、两次快扫、表情特写、独立道具、全身和片尾抽取实际渲染帧。F167 检查杖尖或代表性细节的天蓝分层，F256 看衣身刹停，F270 看眼睛附近的构图，F320 检查插镜是否能独立遮满画面，F492 检查人物、中景和标题的相对大小。若发梢或胸口移动难辨，用固定机位对照启用和关闭对应绑定时的局部，再检查实拍摄像机下的效果。
+
+`build/material-study.png` 展示固定取景下的实际材质形变。`build/material-study.json` 另列每束发从根到梢五处在一个周期内的理论纵向行程，单位为立绘像素和人物高度百分比。若行程已足够而成片发尾仍然停在原地，应检查这段纹理的归属、图层顺序与补底。
+
+`npm run preview -- work/my-cut` 可以逐帧拖动或带音播放。`npm run still -- work/my-cut --frame 270` 可输出单帧。全尺寸成片为 1080 × 1920、60 fps、892 帧，含立体声 AAC。交付实际路径、预览、启用的特效与适用范围，并告诉用户可调节哪些内容。

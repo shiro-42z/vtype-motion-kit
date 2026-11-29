@@ -1,4 +1,8 @@
-// V07 camera reconstruction: smooth 30 fps samples evaluated at each 60 fps exposure.
+import {bindMaterial} from "./material-motion.mjs";
+import {kickAngle,pendulum} from "./seated-kick.mjs";
+export {applyBreath} from "./material-motion.mjs";
+
+// Legacy camera path for projects created with the first version of the kit.
 const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
 const mix=(a,b,t)=>a+(b-a)*t;
 export const ease=x=>{const t=clamp(x);return t*t*(3-2*t)};
@@ -54,25 +58,9 @@ export function makeCamera(board,atlas,track) {
   };
 }
 
-// Finite-angle pendulum and RK4 step from the seated-leg rig. The pose and reach are data.
-function pendulum(amplitude,period,count) {
-  const dt=1/240, g=((2*Math.PI/period)*(1+amplitude**2/16+11*amplitude**4/3072))**2;
-  let a=amplitude,v=0;
-  const samples=[];
-  const accel=x=>-g*Math.sin(x);
-  for(let f=0;f<count;f++){
-    samples.push(a);
-    for(let j=0;j<4;j++){
-      const k1=accel(a),v2=v+k1*dt/2,k2=accel(a+v*dt/2);
-      const v3=v+k2*dt/2,k3=accel(a+v2*dt/2),v4=v+k3*dt,k4=accel(a+v3*dt);
-      a+=dt*(v+2*v2+2*v3+v4)/6;v+=dt*(k1+2*k2+2*k3+k4)/6;
-    }
-  }
-  return samples;
-}
-
-export function bindLayer(layer,atlas,board) {
+export function bindLayer(layer,atlas,board,options={}) {
   const m=layer.motion??{},[x,y,w,h]=layer.box;
+  if(m.type==="wind"||m.type==="recoil")return bindMaterial(layer,atlas,board,options);
   const px=layer.pivot[0]*atlas.size[0],py=layer.pivot[1]*atlas.size[1];
   const period=(m.beats??2)*60/board.beat.bpm;
   if(!(period>0))throw Error("Layer period must be positive: "+layer.id);
@@ -147,7 +135,10 @@ export function bindLayer(layer,atlas,board) {
       }
     }else{
       ctx.translate(px,py);
-      if(m.type==="spring"){
+      if(m.type==="seatedKick"){
+        const gain=clamp(Number(options.performance?.seatedKick??1),0,2);
+        ctx.rotate(envelope*kickAngle(layer,atlas,board,f,gain));
+      }else if(m.type==="spring"){
         ctx.rotate(envelope*amp*impulse(f));
       }else if(m.type==="blink"){
         const closure=Math.max(0,...(m.events??[]).map(start=>1-Math.abs(f-start)/(m.halfFrames??4)));

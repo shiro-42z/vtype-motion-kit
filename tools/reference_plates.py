@@ -1,9 +1,11 @@
 """Recover background rows and grain from a locally imported reference."""
+import os
 import subprocess
+from pathlib import Path
 
 import numpy as np
-from PIL import Image
-from scipy.ndimage import binary_dilation, gaussian_filter1d, maximum_filter
+from PIL import Image, ImageDraw, ImageFont
+from scipy.ndimage import binary_dilation, gaussian_filter, gaussian_filter1d, maximum_filter
 
 
 def decode(path):
@@ -60,17 +62,91 @@ def build(video, target):
     plate[:,:,:3]=np.where(texture[...,None]<0,0,255)
     plate[:,:,3]=np.round(np.abs(texture)*2.5).astype(np.uint8)
     Image.fromarray(plate).save(target/"background-grain.png")
+    # Retain the actual four registration marks. The adjacent two lines are
+    # typeset in Canvas so each work can supply its own wordmark.
+    footer = frames[215, 821:849, 367:480].copy()
+    for x in range(81,110):
+        t=(x-80)/30
+        footer[5:17,x]=np.rint((1-t)*footer[5:17,80]+t*footer[5:17,110])
+    Image.fromarray(footer).save(target/"card-footer.png")
 
 
-def ending(video, target):
+def native_font(names):
+    """Use an installed display face. The last fallback is bundled with Pillow."""
+    windows=Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    for name in names:
+        for candidate in (name, str(windows / name)):
+            try:
+                return ImageFont.truetype(candidate,140)
+            except OSError:
+                continue
+    return ImageFont.load_default(size=140)
+
+
+def lettering(font,text,size,tracking):
+    width=round(sum(font.getlength(c)+tracking for c in text))+40
+    canvas=Image.new("L",(max(40,width),240))
+    draw=ImageDraw.Draw(canvas)
+    x=10
+    for c in text:
+        draw.text((x,5),c,font=font,fill=255)
+        x+=font.getlength(c)+tracking
+    bounds=canvas.getbbox()
+    if not bounds:
+        return np.zeros((size[1],size[0]), dtype=np.float32)
+    return np.asarray(canvas.crop(bounds).resize(size,Image.Resampling.LANCZOS),np.float32)/255
+
+
+def retype_ending(luma, lines):
+    """Register the new stacked lettering under each native exposure's moving foreground."""
+    small=native_font(("arialbi.ttf","LiberationSans-BoldItalic.ttf","DejaVuSans-BoldOblique.ttf"))
+    display=native_font(("impact.ttf","DejaVuSansCondensed-Bold.ttf","LiberationSansNarrow-Bold.ttf","DejaVuSans-Bold.ttf"))
+    capsule=luma[:,460:474,160:296]
+    original=np.maximum(0,np.median(capsule[60:79],axis=0)-16)
+    density=gaussian_filter1d(original.sum(axis=0),4)
+    ink=np.zeros(original.shape,np.float32)
+    ink[0:6,36:100]=lettering(small,lines[0],(64,6),19)
+    ink[8:14,46:90]=lettering(small,lines[1],(44,6),19)
+    silver=np.linspace(75,55,ink.shape[0])[:,None]*ink
+    for frame in capsule[39:79]:
+        light=gaussian_filter1d(np.maximum(0,frame.astype(np.float32)-16).sum(axis=0),4)
+        frame[:]=(16+silver*np.clip(light/np.maximum(1,density),0,1.12)).round()
+    # On the card the grey lettering sits below pink type and the white slogan.
+    # Compare each exposure to candidate blurred/shifted masks only in exposed ink.
+    cards=luma[79:,302:494]
+    shadows=np.clip(cards.astype(np.int16)-16,0,8)
+    prior=np.minimum(np.median(shadows[-16:],axis=0),np.percentile(shadows,18,axis=0)+1).astype(np.float32)
+    prior[:45]=0;prior[155:]=0
+    after=np.zeros(prior.shape,np.float32)
+    after[7:73,57:423]=lettering(display,lines[0],(366,66),6)*7
+    after[124:184,119:361]=lettering(display,lines[1],(242,60),6)*7
+    sample=np.s_[53:95,10:125]
+    models=[]
+    for sigma in (0,.7,1.5,2.4):
+        old=gaussian_filter(prior,sigma);new=gaussian_filter(after,sigma)
+        models.extend((np.roll(old,dx,axis=1),np.roll(new,dx,axis=1)) for dx in (-2,-1,0,1,2))
+    for frame in cards:
+        actual=frame.astype(np.float32)-16
+        visible=np.clip(actual[sample],0,8)
+        old,new=min(models,key=lambda p:np.minimum(np.abs(p[0][sample]-visible),2).mean())
+        matte=(1-np.clip((actual-9)/15,0,1))*(1-.85*gaussian_filter(maximum_filter(actual>38,size=5).astype(np.float32),.6))
+        frame[:]=np.clip(np.rint(frame+(new-np.minimum(old,np.maximum(0,actual)))*matte),16,235)
+
+
+def ending(video, target, brand_lines=("VIRTUA", "REAL")):
     """Restore the moving scanline plate in the top margin, as in the V07 ending."""
     width, height, count = 480, 852, 169
     raw = subprocess.check_output([
         "ffmpeg", "-v", "error", "-nostdin", "-i", str(video), "-an", "-vf",
-        "fps=30,trim=start_frame=277:end_frame=446,scale=480:852", "-frames:v", str(count),
+        "fps=30,trim=start_frame=277:end_frame=446,setpts=PTS-STARTPTS,scale=480:852", "-frames:v", str(count),
         "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1"])
     frames = np.frombuffer(raw, np.uint8).copy().reshape(count, width * height * 3 // 2)
     luma = frames[:, :width*height].reshape(count, height, width)
+    # A CFR muxer can pad the initial timestamp with the first dark exposure
+    # while still producing all 169 files. Check both distinct late graphics.
+    checkpoints=luma[[0,63,156],340:465,55:425].astype(np.int16)
+    if np.min(np.abs(np.diff(checkpoints,axis=0)).mean(axis=(1,2)))<3:
+        raise ValueError("The reference ending is frozen or does not contain both title cards.")
     mask = np.zeros((height, width), bool)
     mask[12:49, 277:470] = np.median(luma[10:64, 12:49, 277:470], axis=0) > 34
     mask = binary_dilation(mask, iterations=4)
@@ -82,6 +158,7 @@ def ending(video, target):
             selected = marked[y]
             for row in plane[:, y]:
                 row[selected] = np.interp(grid[selected], grid[~selected], row[~selected]).round()
+    retype_ending(luma,brand_lines)
     target.mkdir(exist_ok=True)
     subprocess.run([
         "ffmpeg", "-v", "error", "-nostdin", "-f", "rawvideo", "-pix_fmt", "yuv420p",

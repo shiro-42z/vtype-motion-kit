@@ -1,13 +1,50 @@
 {
   "name": "",
+  "displayName": "",
   "title": "",
   "quotes": [],
-  "tag": "V-TYPE",
-  "accent": "#ff924e",
-  "paper": "#dff7f3",
-  "ink": "#142d39",
+  "tag": "VTYPE",
+  "brandLines": [
+    "VIRTUA",
+    "REAL"
+  ],
+  "accent": "#ec13d1",
+  "ink": "#101332",
+  "paper": "#fffaff",
   "background": "reference",
-  "midgroundReveal": [376, 414],
-  "ending": "titles",
-  "effects": []
+  "ending": "reference",
+  "midgroundReveal": [
+    386,
+    437
+  ],
+  "midground": {
+    "mode": "auto",
+    "scale": 1
+  },
+  "midgroundOpacity": 1,
+  "parallax": 0,
+  "performance": {
+    "hairWind": 1,
+    "torsoRecoil": 1,
+    "breath": 1,
+    "seatedKick": 1
+  },
+  "effects": [
+    {
+      "type": "typography",
+      "preset": "v07"
+    },
+    {
+      "type": "glitch",
+      "preset": "v07"
+    },
+    {
+      "type": "flash",
+      "preset": "v07"
+    },
+    {
+      "type": "trail",
+      "preset": "v07"
+    }
+  ]
 }

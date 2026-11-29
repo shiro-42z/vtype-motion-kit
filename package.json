@@ -6,6 +6,9 @@
   "engines": { "node": ">=22.12" },
   "dependencies": { "puppeteer-core": "25.14.0" },
   "scripts": {
+    "check": "node tools/camera-check.mjs && node tools/binding-check.mjs && node tools/layout-check.mjs",
+    "review": "node tools/video.mjs review",
+    "study": "node tools/video.mjs study",
     "preview": "node tools/video.mjs preview",
     "render": "node tools/video.mjs render",
     "still": "node tools/video.mjs still"

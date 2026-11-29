@@ -1,5 +1,7 @@
 node_modules/
 .venv/
+.npm-cache/
+.python-deps/
 __pycache__/
 *.py[cod]
 .local/

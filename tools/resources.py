@@ -84,7 +84,11 @@ def build_resources(args, output):
     rebuild([args.haruka, args.lovely, args.wase], output)
     fit_camera(args.lulu, output)
     build_plates(args.haruka, output)
-    build_ending(args.haruka, output/"ending")
+    lines=[line.upper() for line in args.brand_lines]
+    build_ending(args.haruka, output/"ending", lines)
+    (output/"visual-version.json").write_text(
+        json.dumps({"schema":2,"brandLines":lines,"footer":"card-footer.png","endingFrames":169})+"\n",
+        encoding="utf8")
 
 
 if __name__ == "__main__":
@@ -93,6 +97,8 @@ if __name__ == "__main__":
     cli.add_argument("--lovely", required=True, type=Path)
     cli.add_argument("--wase", required=True, type=Path)
     cli.add_argument("--lulu", required=True, type=Path, help="Local BV1jLsE6GEty video for the tracked sweeps")
+    cli.add_argument("--brand-lines", nargs=2, default=("VIRTUA","REAL"),
+                     metavar=("UPPER","LOWER"), help="Stacked wordmark on the local native ending")
     args = cli.parse_args()
     local = ROOT / ".local"
     local.mkdir(exist_ok=True)

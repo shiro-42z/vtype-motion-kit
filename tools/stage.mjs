@@ -1,94 +1,100 @@
-import {bindLayer,ease,makeCamera} from "./motion.mjs";
+import {applyBreath, bindLayer, ease} from "./motion.mjs";
+import {makeCamera, makeCameraPainter} from "./camera.mjs";
 import {makeEffects} from "../effects/index.mjs";
+import {makeMidground} from "./midground.mjs";
+import {makeMaterialStudy} from "./material-study.mjs";
 
 const canvas=document.querySelector("#scene"),ctx=canvas.getContext("2d",{alpha:false});
-const W=480,H=480*16/9, limit=(x,a=0,b=1)=>Math.max(a,Math.min(b,x));
-const reveal=(f,start,span)=>ease((f-start)/span);
-async function json(url,optional=false){
-  const r=await fetch(url);if(optional&&r.status===404)return null;
-  if(!r.ok)throw Error("Missing "+url+" ("+r.status+")");return r.json();
+const W=480,H=852,limit=(n,lo=0,hi=1)=>Math.max(lo,Math.min(hi,n));
+async function json(url){
+  const response=await fetch(url);
+  if(!response.ok)throw Error("Missing "+url+" — run the project initialization and rig preparation.");
+  return response.json();
 }
 async function picture(url){
-  const im=new Image();im.src=url;await im.decode();return im;
+  const image=new Image();image.src=url;await image.decode();return image;
 }
-function fittedText(c,txt,x,y,width,size,color,weight=800,align="left"){
-  if(!txt)return;
-  c.save();c.font=weight+" "+size+"px system-ui, sans-serif";
-  c.textAlign=align;c.textBaseline="middle";c.fillStyle=color;
-  c.fillText(txt,x,y,width);c.restore();
+function makeRigPainter(atlas,base,underlay,layers,performance){
+  const [width,height]=atlas.size;
+  const pad=Math.ceil(.06*Math.max(width,height));
+  const cache=new Map(),pool=[];
+  const accessory=l=>l.role==="prop"||l.role==="detail";
+  function render(frame,detailOnly){
+    const key=frame+(detailOnly?":detail":":body");
+    if(cache.has(key))return cache.get(key);
+    if(cache.size>=12){
+      const oldest=cache.keys().next().value;
+      pool.push(cache.get(oldest));cache.delete(oldest);
+    }
+    const surface=pool.pop()??document.createElement("canvas");
+    if(!surface.width || surface.width!==width+2*pad || surface.height!==height+2*pad){
+      surface.width=width+2*pad;surface.height=height+2*pad;
+    }
+    const c=surface.getContext("2d");
+    c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,surface.width,surface.height);
+    c.save();c.translate(pad,pad);
+    if(!detailOnly)applyBreath(c,frame,atlas,performance);
+    function draw(layer){
+      c.save();
+      for(const parent of layer.parents)parent.binding.transform(c,frame);
+      layer.binding.paint(c,layer.image,frame);c.restore();
+    }
+    if(detailOnly){
+      const selected=layers.filter(l=>accessory(l)||l.parents.some(accessory));
+      if(selected.length)selected.forEach(draw);
+      else {
+        // A legacy rig may lack an isolated accessory. Crop at its detail anchor.
+        const a=atlas.anchors.detail,r=Math.min(width,height)*.14;
+        c.beginPath();c.ellipse(a[0]*width,a[1]*height,r,r,0,0,2*Math.PI);c.clip();
+        c.drawImage(base,0,0);layers.forEach(draw);
+      }
+    }else{
+      if(underlay)c.drawImage(underlay,0,0);
+      layers.filter(l=>l.behind).forEach(draw);
+      c.drawImage(base,0,0);
+      layers.filter(l=>!l.behind).forEach(draw);
+    }
+    c.restore();cache.set(key,surface);
+    return surface;
+  }
+  return (c,pose,f)=>c.drawImage(render(Math.round(limit(f,0,553)),pose.phase==="insert"),-pad,-pad);
 }
-
 async function create(){
-  const [cfg,atlas,board,track,base,mid]=await Promise.all([json("/project/project.json"),
-    json("/project/generated/atlas.json"),json("/storyboard/vtype.json"),json("/local/camera.json",true),
-    picture("/project/generated/base.png"),picture("/project/inputs/midground.png")]);
+  const [cfg,atlas,board,track,base,mid]=await Promise.all([
+    json("/project/project.json"),json("/project/generated/atlas.json"),json("/storyboard/vtype.json"),
+    json("/local/camera.json"),picture("/project/generated/base.png"),picture("/project/inputs/midground.png")]);
   const scale=limit(Number(new URLSearchParams(location.search).get("scale")||1),.1,1);
   canvas.width=2*Math.round(board.width*scale/2);canvas.height=2*Math.round(board.height*scale/2);
-  const [artW,artH]=atlas.size,camera=makeCamera(board,atlas,track);
-  const layers=await Promise.all(atlas.layers.map(async l=>({...l,binding:bindLayer(l,atlas,board),
-    image:await picture("/project/generated/"+l.src)})));
+  const camera=makeCamera(board,atlas,track);
+  const options={performance:cfg.performance??{},projectPoint:(f,uv,shot)=>camera.projectUv(f,uv,shot),cameraScale:(f,shot)=>camera(f,shot).k};
+  const layers=await Promise.all(atlas.layers.map(async l=>{
+    const binding=bindLayer(l,atlas,board,options);
+    const [image]=await Promise.all([picture("/project/generated/"+l.src),binding.ready]);
+    return {...l,binding,image};
+  }));
   const byId=new Map(layers.map(l=>[l.id,l]));
-  for(const layer of layers){
-    layer.parents=[];let id=layer.parent;
-    while(id){const parent=byId.get(id);layer.parents.unshift(parent);id=parent.parent;}
+  for(const l of layers){
+    l.parents=[];let id=l.parent;
+    while(id){const parent=byId.get(id);l.parents.unshift(parent);id=parent.parent;}
   }
-  function actor(c,f){
-    const p=camera(f);if(p.shot.graphic)return;
-    c.save();c.translate(p.x,p.y);c.scale(p.k,p.k);
-    function draw(layer){
-      c.save();for(const parent of layer.parents)parent.binding.transform(c,f);
-      layer.binding.paint(c,layer.image,f);c.restore();
-    }
-    for(const l of layers)if(l.behind)draw(l);
-    c.drawImage(base,0,0,artW,artH);
-    for(const l of layers)if(!l.behind)draw(l);
-    c.restore();
-  }
-  const fx=makeEffects(cfg.effects??[],camera,actor), endingFrames=new Map();
-  const plates=cfg.background==="reference" ? await Promise.all(
-    ["rows","grain"].map(k=>picture("/local/background-"+k+".png"))) : null;
-  const paper=cfg.paper??"#eee9f1",accent=cfg.accent??"#da74d4",ink=cfg.ink??"#16162a";
-  function background(c,p,f){
-    c.fillStyle=paper;c.fillRect(0,0,W,H);
+  const underlay=atlas.underlay?await picture("/project/generated/"+atlas.underlay):null;
+  const drawPose=makeRigPainter(atlas,base,underlay,layers,options.performance);
+  const actor=makeCameraPainter(camera,drawPose);
+  const fx=await makeEffects(cfg.effects,camera,actor,cfg);
+  const paintPlate=makeMidground(mid,cfg,atlas,camera);
+  const plates=cfg.background==="plain"?null:await Promise.all(
+    ["rows","grain"].map(k=>picture("/local/background-"+k+".png")));
+  const endingFrames=new Map();
+  function background(c,sourceFrame){
+    c.fillStyle=cfg.paper??"#fffaff";c.fillRect(0,0,W,H);
     if(plates){
-      const col=Math.min(plates[0].width-1,Math.floor(f/2));
+      const col=limit(Math.floor(sourceFrame),0,plates[0].width-1);
       c.drawImage(plates[0],col,0,1,plates[0].height,0,0,W,H);
       c.save();c.globalAlpha=.3;c.drawImage(plates[1],0,0,W,H);c.restore();
     }
-    const fit=Math.max(W/mid.width,H/mid.height)*1.115,parallax=cfg.parallax??.038;
-    const x=limit((p.x-W*.5)*parallax,-W*.05,W*.05),y=limit((p.y-H*.5)*parallax,-H*.05,H*.05);
-    const entry=cfg.midgroundReveal;
-    const open=entry?reveal(f,entry[0],Math.max(1,entry[1]-entry[0])):1;
-    c.save();c.globalAlpha=(cfg.midgroundOpacity??.75)*open;
-    c.drawImage(mid,(W-mid.width*fit)/2+x,(H-mid.height*fit)/2+y,mid.width*fit,mid.height*fit);c.restore();
-    if(cfg.backgroundWord&&f<554){
-      c.save();c.globalAlpha=.53;
-      fittedText(c,cfg.backgroundWord,12,80+18*Math.sin(f/35),W-24,98,"#fff",950);c.restore();
-    }
-  }
-  function titleCard(c,f){
-    const left=22,right=W-15,top=34;
-    const arrival=reveal(f,400,29);
-    c.save();c.translate((1-arrival)*W*.8,0);
-    c.fillStyle=accent;c.fillRect(right-235,top+8,236,56);
-    c.fillStyle=ink;c.fillRect(right-240,top,238,57);
-    fittedText(c,cfg.title,right-228,top+13,192,10,"#fff",650);
-    fittedText(c,cfg.name,right-228,top+38,209,27,"#fff",900);c.restore();
-    const cardY=H*.665;
-    c.save();c.translate(-W*(1-reveal(f,380,23)),0);
-    c.fillStyle=ink;c.fillRect(left,cardY,72,20);
-    fittedText(c,cfg.tag??"V-TYPE",left+5,cardY+11,61,10,"#fff");
-    fittedText(c,cfg.title,left+12,cardY+40,210,23,ink,900);c.restore();
-    (cfg.quotes??[]).forEach((line,i)=>{
-      c.save();c.font="700 12px system-ui,sans-serif";
-      const width=limit(c.measureText("// "+line).width+17,55,W-50);
-      const x=left-(width+left)*(1-reveal(f,388+8*i,21)),y=cardY+57+i*26;
-      c.fillStyle=ink;c.fillRect(x,y,width,21);
-      fittedText(c,"// "+line,x+6,y+10.5,width-12,12,"#fff",700);c.restore();
-    });
   }
   async function ending(c,f){
-    if(cfg.ending==="reference"){
+    if(cfg.ending!=="titles"){
       const id=Math.floor((f-554)/2);
       if(!endingFrames.has(id)){
         endingFrames.set(id,await picture("/local/ending/"+String(id).padStart(3,"0")+".png"));
@@ -96,36 +102,33 @@ async function create(){
       }
       c.drawImage(endingFrames.get(id),0,0,W,H);return;
     }
-    c.fillStyle=ink;c.fillRect(0,0,W,H);
-    if(f<712){
-      c.globalAlpha=reveal(f,562,34);
-      fittedText(c,cfg.title,W/2,H*.47,W*.83,43,paper,900,"center");
-      fittedText(c,cfg.name,W/2,H*.54,W*.72,20,accent,700,"center");
-    }else{
-      c.globalAlpha=reveal(f,712,9);
-      c.fillStyle=accent;c.fillRect(32,H*.44,W-64,27);
-      fittedText(c,cfg.title,W/2,H*.44+14,W-82,12,ink,800,"center");
-      fittedText(c,cfg.quotes?.at(-1)||cfg.name,W/2,H*.54,W-44,39,paper,900,"center");
-    }
-    c.globalAlpha=1;
+    c.fillStyle=cfg.ink??"#15121a";c.fillRect(0,0,W,H);
+    const first=f<712,alpha=first?ease((f-562)/34):ease((f-712)/9);
+    c.save();c.globalAlpha=alpha;c.textAlign="center";c.textBaseline="middle";
+    c.fillStyle=cfg.paper??"white";c.font="900 43px system-ui,sans-serif";
+    c.fillText(first?cfg.title:(cfg.quotes?.at(-1)||cfg.name),W/2,H*.48,W*.88);
+    c.fillStyle=cfg.accent??"#f070c9";c.font="700 20px system-ui,sans-serif";
+    c.fillText(first?cfg.name:cfg.title,W/2,H*.55,W*.72);c.restore();
   }
   async function draw(frame){
     const f=limit(Math.round(frame),0,board.frames-1),p=camera(f);
     ctx.setTransform(canvas.width/W,0,0,canvas.height/H,0,0);
     ctx.globalAlpha=1;ctx.globalCompositeOperation="source-over";
-    if(p.shot.graphic)await ending(ctx,f);
-    else{
-      background(ctx,p,f);fx.trails(ctx,f);actor(ctx,f);
-      if(p.shot.name==="reveal")titleCard(ctx,f);
+    if(p.shot.graphic){
+      if(!fx.ending(ctx,f))await ending(ctx,f);
+    }else{
+      background(ctx,p.sourceFrame);fx.behind(ctx,f);paintPlate(ctx,f);
+      fx.trails(ctx,f);fx.actor(ctx,f);fx.front(ctx,f);
     }
     fx.finish(ctx,f);
   }
   await draw(0);
-  return {board,draw};
+  return {board,draw,study:makeMaterialStudy(layers,atlas,board,options.performance)};
 }
 
 window.ready=create().then(api=>{
   window.drawFrame=api.draw;
+  window.materialStudy=api.study;
   const play=document.querySelector("#play"),seek=document.querySelector("#seek"),time=document.querySelector("#time");
   const audio=new Audio("/local/music.m4a");
   let playing=false,clock=0,current=0,withAudio=false,sequence=0;
