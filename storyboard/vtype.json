@@ -1,0 +1,16 @@
+{
+  "width": 1080, "height": 1920, "fps": 60, "frames": 892,
+  "beat": {"bpm":90,"originSeconds":0.132},
+  "shots": [
+    {"name":"intake","from":0,"to":14,"focus":"face","zoom":[2.45,2.30],"place":[0.55,0.43],"cut":true},
+    {"name":"portrait-signal","from":14,"to":60,"focus":"face","zoom":[2.30,2.08],"place":[0.64,0.42],"cut":true},
+    {"name":"costume","from":60,"to":120,"focus":"waist","zoom":[2.80,2.58],"place":[0.51,0.46],"cut":true},
+    {"name":"footwork","from":120,"to":164,"focus":"feet","zoom":[2.86,2.54],"place":[0.47,0.64],"cut":true},
+    {"name":"signature-detail","from":164,"to":248,"focus":"detail","zoom":[2.72,2.60],"place":[0.48,0.47],"sweep":[149,161,184]},
+    {"name":"expression","from":248,"to":304,"focus":"face","zoom":[2.45,2.30],"place":[0.50,0.43],"sweep":[233,245,265]},
+    {"name":"detail-insert","from":304,"to":376,"focus":"detail","zoom":[3.55,3.02],"place":[0.52,0.49],"cut":true},
+    {"name":"reveal","from":376,"to":554,"focus":"body","zoom":[2.85,1.0],"place":[0.50,0.50],"cut":true},
+    {"name":"signature","from":554,"to":712,"graphic":true},
+    {"name":"end-card","from":712,"to":892,"graphic":true}
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "sampleRate": 48000,
+  "frames": 892,
+  "fps": 60,
+  "recordings": [
+    {
+      "id": "BV1WFWv6YEJt",
+      "role": "haruka",
+      "url": "https://www.bilibili.com/video/BV1WFWv6YEJt/",
+      "fingerprint": "db2c68d8b9d727e8f91a2aa668c8"
+    },
+    {
+      "id": "BV1UVWi6kE5v",
+      "role": "lovely",
+      "url": "https://www.bilibili.com/video/BV1UVWi6kE5v/",
+      "fingerprint": "da2868d938df6748f91f2ba66c98"
+    },
+    {
+      "id": "BV1iLsr66EVv",
+      "role": "wase",
+      "url": "https://www.bilibili.com/video/BV1iLsr66EVv/",
+      "fingerprint": "db2c68d9b8df6668b91e2ba67a98"
+    }
+  ]
+}

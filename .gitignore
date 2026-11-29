@@ -1,0 +1,11 @@
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.local/
+work/
+build/
+generated/
+*.part.mp4
+.env
+.DS_Store

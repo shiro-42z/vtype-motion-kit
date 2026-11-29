@@ -1,0 +1,13 @@
+{
+  "name": "vtype-motion-kit",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "dependencies": { "puppeteer-core": "25.14.0" },
+  "scripts": {
+    "preview": "node tools/video.mjs preview",
+    "render": "node tools/video.mjs render",
+    "still": "node tools/video.mjs still"
+  }
+}
