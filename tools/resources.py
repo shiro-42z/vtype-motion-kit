@@ -1,4 +1,4 @@
-"""Rebuild the fixed soundtrack from three manually obtained, synchronized local files."""
+"""Build camera, background, ending and locked audio assets from local reference clips."""
 import argparse
 import json
 from pathlib import Path

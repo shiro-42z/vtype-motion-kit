@@ -1,4 +1,4 @@
-"""Extract the camera envelopes locally from the manually imported reference."""
+"""Extract camera motion curves from the local Lulu reference clip."""
 import json
 from pathlib import Path
 import subprocess
